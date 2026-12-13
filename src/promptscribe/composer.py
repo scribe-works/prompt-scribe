@@ -9,17 +9,24 @@ to generate the final prompt files.
 
 @copyright: (c) 2025 by The Scribe Works.
 """
+import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 
 import jinja2
 import yaml
-from markdown_it import MarkdownIt
-from mdformat.renderer import MDRenderer
-
-from .ui import ui
+from inkscribe import ui
 
 MAX_SUBSTITUTION_DEPTH = 10
+_ATX_HEADING_RE = re.compile(r"^(#{1,6})([ \t]+.*)$")
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+
+
+def _safe_rel(path: Path) -> str:
+    try:
+        return str(path.relative_to(Path.cwd()))
+    except ValueError:
+        return str(path)
 
 
 class PromptScribeError(Exception):
@@ -46,14 +53,10 @@ class PromptComposer:
         self.config = self._load_config()
         self.dependencies: Dict[str, set] = {}  # agent -> {file_path}
 
-        # Initialize Markdown tools once for efficiency
-        self.md_parser = MarkdownIt()
-        self.md_renderer = MDRenderer()
-
         # Substitution context for the shared Jinja environment.
         # This dictionary will be updated before each substitution call to provide
         # a file path context to the WarningUndefined handler.
-        self._subst_context = {"file_path": None, "warn": True}
+        self._subst_context: Dict[str, Any] = {"file_path": None, "warn": True}
         
         # Capture 'self' for use within the nested class, allowing the Undefined handler
         # to access the composer instance's dynamic context.
@@ -73,7 +76,7 @@ class PromptComposer:
 
     def _load_config(self) -> Dict[str, Any]:
         """Loads and validates the main YAML configuration file."""
-        ui.info(f"Loading configuration from '{self.config_path.relative_to(Path.cwd())}'")
+        ui.info(f"Loading configuration from '{_safe_rel(self.config_path)}'")
         try:
             with open(self.config_path, "r", encoding="utf-8") as f:
                 return yaml.safe_load(f)
@@ -97,23 +100,40 @@ class PromptComposer:
 
     def _process_markdown_content(self, content: str, fit_level: int) -> str:
         """
-        Analyzes Markdown content, shifts heading levels to fit a target level,
-        and renders it back to a Markdown string.
-
-        Args:
-            content: The Markdown content to process.
-            fit_level: The target level for the highest heading in the content.
-
-        Returns:
-            The processed Markdown content with adjusted headings.
+        Shifts ATX Markdown heading levels so the highest heading matches fit_level,
+        preserving all other formatting and ignoring fenced code blocks.
         """
-        tokens = self.md_parser.parse(content)
-
+        lines = content.splitlines(keepends=True)
+        in_fence = False
+        fence_char = ""
+        fence_len = 0
         highest_level_found = 7
-        for token in tokens:
-            if token.type == 'heading_open':
-                current_level = int(token.tag[1:])
-                highest_level_found = min(highest_level_found, current_level)
+
+        def _update_fence_state(line: str) -> bool:
+            nonlocal in_fence, fence_char, fence_len
+            stripped = line.rstrip("\r\n")
+            match = _FENCE_RE.match(stripped)
+            if not match:
+                return False
+            marker = match.group(1)
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+                return True
+            if marker[0] == fence_char and len(marker) >= fence_len and stripped.strip() == marker:
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
+                return True
+            return False
+
+        for line in lines:
+            if _update_fence_state(line) or in_fence:
+                continue
+            match = _ATX_HEADING_RE.match(line.rstrip("\r\n"))
+            if match:
+                highest_level_found = min(highest_level_found, len(match.group(1)))
 
         if highest_level_found == 7:
             return content
@@ -122,15 +142,25 @@ class PromptComposer:
         if shift_delta == 0:
             return content
 
-        for token in tokens:
-            if token.type in ('heading_open', 'heading_close'):
-                current_level = int(token.tag[1:])
-                new_level = min(max(1, current_level + shift_delta), 6)
-                token.tag = f'h{new_level}'
-                if token.markup and (token.markup.startswith('#') or token.markup in ('=', '-')):
-                    token.markup = '#' * new_level
+        in_fence = False
+        fence_char = ""
+        fence_len = 0
+        result: List[str] = []
 
-        return self.md_renderer.render(tokens, self.md_parser.options, {})
+        for line in lines:
+            if _update_fence_state(line) or in_fence:
+                result.append(line)
+                continue
+            line_ending = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
+            body = line[:-len(line_ending)] if line_ending else line
+            match = _ATX_HEADING_RE.match(body)
+            if match:
+                new_level = min(max(1, len(match.group(1)) + shift_delta), 6)
+                result.append(f"{'#' * new_level}{match.group(2)}{line_ending}")
+            else:
+                result.append(line)
+
+        return "".join(result)
 
     def _read_file_content(self, file_path_str: str, agent_name: str) -> str:
         """Reads content from a file, handling potential errors and recording dependencies."""
@@ -146,7 +176,7 @@ class PromptComposer:
             ui.error(f"Failed to read file '{file_path_str}': {e}")
             raise PromptScribeError(f"Failed to read file '{file_path_str}': {e}")
 
-    def _resolve_variables(self, agent_name: str, extra_context: Dict[str, Any] = None) -> Dict[str, Any]:
+    def _resolve_variables(self, agent_name: str, extra_context: Dict[str, Any] | None = None) -> Dict[str, Any]:
         """
         Resolves and merges global and agent-specific variables.
 
@@ -230,7 +260,7 @@ class PromptComposer:
             'read_file_raw': read_file_raw_wrapper,
         }
     
-    def _substitute_variables(self, text: str, variables: Dict[str, Any], file_path_context: str = None) -> str:
+    def _substitute_variables(self, text: str, variables: Dict[str, Any], file_path_context: str | None = None) -> str:
         """
         Renders a string using a shared, reusable Jinja2 environment for performance.
         It allows for consistent variable and function syntax (e.g., {{ my_var }},
@@ -291,7 +321,10 @@ class PromptComposer:
                     ui.warning(f"Empty path provided to '{key}' step: '{value}'. Skipping.")
                     continue
                 
-                resolved_path = self._substitute_variables(path, variables)
+                if path in variables and isinstance(variables[path], str):
+                    resolved_path = variables[path]
+                else:
+                    resolved_path = self._substitute_variables(path, variables)
                 
                 # ДОБАВЛЕНО: Проверка на случай, если путь стал пустым ПОСЛЕ подстановки
                 if not resolved_path or not resolved_path.strip():
@@ -422,4 +455,4 @@ class PromptComposer:
             output_file_path.parent.mkdir(parents=True, exist_ok=True)
             output_file_path.write_text(final_prompt, encoding="utf-8")
 
-            ui.success(f"Successfully composed prompt for '{agent_name}' -> '{output_file_path.relative_to(Path.cwd())}'")
+            ui.success(f"Successfully composed prompt for '{agent_name}' -> '{_safe_rel(output_file_path)}'")

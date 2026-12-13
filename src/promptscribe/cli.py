@@ -8,22 +8,20 @@ composing prompts, and watching for file changes.
 
 @copyright: (c) 2025 by The Scribe Works.
 """
-import os
-import sys
 import queue
 import time
 from importlib import resources
+from importlib.resources.abc import Traversable
 from pathlib import Path
-from typing import List
-from contextlib import contextmanager
+from typing import Iterator, List
 
 import typer
+from inkscribe import ui
 from typing_extensions import Annotated
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
-from .composer import PromptComposer, PromptScribeError
-from .ui import ui
+from .composer import PromptComposer, PromptScribeError, _safe_rel
 
 app = typer.Typer(
     name="prompt-scribe",
@@ -107,14 +105,19 @@ def init(
     # Copy template files from the specified scaffold
     scaffold_path = resources.files("promptscribe") / "scaffolds" / scaffold
     
+    def _iter_files(root: Traversable, prefix: Path = Path()) -> Iterator[tuple[Path, Traversable]]:
+        for entry in root.iterdir():
+            rel = prefix / entry.name
+            if entry.is_dir():
+                yield from _iter_files(entry, rel)
+            elif entry.is_file():
+                yield rel, entry
+
     # If the scaffold directory exists, copy all its contents recursively
-    if (scaffold_path).is_dir():
+    if scaffold_path.is_dir():
         # Copy all scaffold contents to the target project directory
-        scaffold_source = scaffold_path
-        for item in scaffold_source.rglob("*"):
-            if item.is_file():
-                # Calculate the relative path from the scaffold directory
-                rel_path = item.relative_to(scaffold_source)
+        for rel_path, item in _iter_files(scaffold_path):
+            if True:
                 dest_path = project_path / rel_path
                 
                 # Check if destination file already exists
@@ -218,7 +221,7 @@ class ChangeHandler(FileSystemEventHandler):
         # 2. Create a new composer and analyze new dependencies
         fresh_composer = PromptComposer(str(self.composer.config_path))
 
-        with suppress_stdout():
+        with ui.muted():
             fresh_composer.analyze_dependencies()
         
         new_deps = fresh_composer.get_all_dependencies()
@@ -277,7 +280,7 @@ def _run_watcher(composer: PromptComposer, agent_names: List[str]):
     """Sets up and runs a SINGLE watcher instance.
     Returns a new composer instance if a restart is needed, otherwise None.
     """
-    restart_queue = queue.Queue()
+    restart_queue: queue.Queue[PromptComposer] = queue.Queue()
     dependencies = composer.get_all_dependencies()
     watch_paths = {p.parent for p in dependencies}
 
@@ -309,22 +312,9 @@ def _run_watcher(composer: PromptComposer, agent_names: List[str]):
             observer.join()
         ui.info("Watcher stopped.")
 
-
-@contextmanager
-def suppress_stdout():
-    """A context manager that redirects stdout to devnull using UTF-8 encoding."""
-    original_stdout = sys.stdout
-    with open(os.devnull, 'w', encoding="utf-8") as devnull:
-        sys.stdout = devnull
-        try:
-            yield
-        finally:
-            sys.stdout = original_stdout
-
-
 @app.command()
 def compose(
-    agent_names: Annotated[List[str], typer.Argument(help="Specific agent(s) to compose. If empty, all agents will be composed.")] = None,
+    agent_names: Annotated[List[str] | None, typer.Argument(help="Specific agent(s) to compose. If empty, all agents will be composed.")] = None,
     config_path: Annotated[Path, typer.Option("--config", "-c", help="Path to the prompts.yml configuration file or directory containing the project structure. Defaults to '.prompt_scribe/prompts.yml'. Use this option when your project was initialized in a custom location.")] = Path(".prompt_scribe/prompts.yml"),
     watch: bool = typer.Option(False, "--watch", "-w", help="Watch for file changes and recompose automatically."),
 ):
@@ -342,8 +332,8 @@ def compose(
     
     try:
         composer = PromptComposer(str(config_file_path))
-    except FileNotFoundError:
-        ui.error(f"Configuration file '{config_file_path}' not found.")
+    except PromptScribeError as e:
+        ui.error(f"Failed to load '{_safe_rel(config_file_path)}': {e}")
         ui.info("Did you forget to run 'prompt-scribe init'? You can also specify a custom config path with --config/-c.")
         raise typer.Exit(code=1)
 
@@ -351,7 +341,7 @@ def compose(
 
     if watch:
         ui.info("Initial dependency analysis for watch mode...")
-        with suppress_stdout():
+        with ui.muted():
             composer.analyze_dependencies()
 
         current_composer = composer

@@ -20,8 +20,8 @@ The application is divided into three primary modules, each with a single, well-
     *   **Responsibility:** Contains all business logic for loading configuration, resolving variables, and assembling the final prompt strings.
     *   **It MUST NOT produce any direct console output.** All user feedback (info, warnings, errors) is delegated to the `ui` module.
 
-*   `promptscribe.ui`: **The Console Interface.**
-    *   **Responsibility:** Provides a centralized, theme-based system for all console output (text, tables, progress bars). It ensures visual consistency and decouples the application logic from its presentation.
+*   `inkscribe`: **External Console Interface.**
+    *   **Responsibility:** External dependency providing centralized, theme-based CLI output (`ui.success`, `ui.error`, `ui.muted`, etc.), keeping presentation completely decoupled from `promptscribe`.
 
 ## 3. The Composition Lifecycle
 
@@ -69,11 +69,11 @@ This section documents the "why" behind critical design choices. Any future deve
 *   **Decision: `read_file()` Function in Jinja2 Environment**
     *   **Rationale:** To make Jinja2 templates self-contained and more powerful. Instead of pre-loading file content in the composer, the template itself can decide which files to read based on its internal logic. This maintains the separation of concerns, keeping presentation logic inside the template.
 
-*   **Decision: Strict Separation of `composer.py` and `ui.py`**
-    *   **Rationale:** This is the most critical rule for project maintainability. The composition **engine** must be a pure, testable library that transforms data (YAML config) into a string. The **UI** is a presentation layer. This allows us to change the UI (e.g., to a web interface) without touching the core logic, and to unit-test the composition logic without mocking a terminal.
+*   **Decision: Strict Separation of `composer.py` and `inkscribe` UI**
+    *   **Rationale:** The composition **engine** must remain decoupled from terminal presentation. Delegating CLI styling to the external `inkscribe` package eliminates duplication and allows testing composition logic independently.
 
 ## 5. Guiding Principles for Future Development (The Genome)
 
-1.  **Maintain the Separation of Concerns:** Never add `print()` or `ui.*` calls to `composer.py`. Never add composition logic to `cli.py` or `ui.py`.
+1.  **Maintain the Separation of Concerns:** Keep `composer.py` focused on composition logic and delegate all terminal formatting to `inkscribe.ui`. Never add composition logic to `cli.py`.
 2.  **Configuration Drives Features:** New features should primarily be exposed through additions to the `prompts.yml` schema. The implementation should be a direct reflection of the configuration.
 3.  **Explicit is Better Than Implicit:** When adding new features, prefer clear, explicit configuration keys over behaviors that rely on conventions or "magic".
