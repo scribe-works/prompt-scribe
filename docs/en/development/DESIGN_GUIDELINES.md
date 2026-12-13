@@ -5,7 +5,8 @@
 - **Zero-Knowledge Public Code:** Never commit personal paths, private prompts, or tokens into the engine repository.
 - **Encoding & Language:** All public code, CLI output, and docs must be in English and saved as **UTF-8 without BOM**.
 
-## 2. Architecture Invariants
+## 2. Architecture & CLI Invariants
+- **Short CLI Flags:** Every CLI option must expose a single-letter short flag (e.g., `-g`, `-f`, `-p`, `-c`, `-w`) alongside its long form.
 - **Separation of Concerns:** `cli.py` (entrypoint) -> `composer.py` (pure composition logic) -> `inkscribe.ui` (console output). Never duplicate UI logic locally.
 - **Minimal Dependencies:** Shift ATX headings via deterministic line-by-line parsing without reformatting the rest of the Markdown document.
 - **Dual Modes:** Support both declarative `assembly` steps and `jinja2` templates with recursive `{{ var }}` substitution.

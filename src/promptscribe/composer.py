@@ -20,6 +20,14 @@ from inkscribe import ui
 MAX_SUBSTITUTION_DEPTH = 10
 _ATX_HEADING_RE = re.compile(r"^(#{1,6})([ \t]+.*)$")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|$)", re.DOTALL)
+
+
+def _strip_frontmatter(content: str) -> str:
+    """Removes a leading YAML frontmatter block if present."""
+    if _FRONTMATTER_RE.match(content):
+        return _FRONTMATTER_RE.sub("", content, count=1).lstrip("\r\n")
+    return content
 
 
 def _safe_rel(path: Path) -> str:
@@ -76,7 +84,7 @@ class PromptComposer:
 
     def _load_config(self) -> Dict[str, Any]:
         """Loads and validates the main YAML configuration file."""
-        ui.info(f"Loading configuration from '{_safe_rel(self.config_path)}'")
+        ui.info(f"Loading configuration from '{self.config_path}'")
         try:
             with open(self.config_path, "r", encoding="utf-8") as f:
                 return yaml.safe_load(f)
@@ -207,19 +215,26 @@ class PromptComposer:
 
         return final_vars
 
-    def _get_and_process_file_content(self, path: str, agent_name: str, **kwargs: Any) -> str:
+    def _get_and_process_file_content(
+        self,
+        path: str,
+        agent_name: str,
+        strip_frontmatter: bool = True,
+        **kwargs: Any,
+    ) -> str:
         """
         Core helper to read and apply initial processing to a file's content.
         This is the single source of truth for file reading logic.
-        """        
-        # Step 1: Read the file content
+        """
         content = self._read_file_content(path, agent_name)
-        
-        # Step 2: Apply heading processing if requested
+
+        if strip_frontmatter:
+            content = _strip_frontmatter(content)
+
         fit_level = kwargs.get('fit_headings')
         if fit_level is not None:
             content = self._process_markdown_content(content, int(fit_level))
-            
+
         return content
 
     def _get_jinja_helpers(self, agent_name: str, variables: Dict[str, Any]) -> Dict[str, Callable]:
@@ -253,7 +268,7 @@ class PromptComposer:
                 ui.warning(f"Invalid path provided to 'read_file_raw': '{path}'. Skipping file read.")
                 return ""
                
-            return self._get_and_process_file_content(path, agent_name, **kwargs)
+            return self._get_and_process_file_content(path, agent_name, strip_frontmatter=False, **kwargs)
 
         return {
             'read_file': read_file_wrapper,
@@ -332,8 +347,13 @@ class PromptComposer:
                     ui.warning(f"Invalid path provided to '{key}' step{original_path_context}. Skipping.")
                     continue
 
-                kwargs = {'fit_headings': fit_level} if fit_level is not None else {}
-                file_content = self._get_and_process_file_content(resolved_path, agent_name, **kwargs)
+                kwargs: Dict[str, Any] = {'fit_headings': fit_level} if fit_level is not None else {}
+                file_content = self._get_and_process_file_content(
+                    resolved_path,
+                    agent_name,
+                    strip_frontmatter=not is_raw,
+                    **kwargs,
+                )
 
                 if not is_raw and variables.get('_settings', {}).get('substitute_in_includes', True):
                     # БЕЗ ИЗМЕНЕНИЙ: Использование file_path_context, как в вашем коде
