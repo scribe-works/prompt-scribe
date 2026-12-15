@@ -33,6 +33,14 @@ Managing large, multi-part prompts for Large Language Models can be messy. You o
 
 ## Installation
 
+Recommended (global CLI via `uv`):
+
+```bash
+uv tool install prompt-scribe
+```
+
+Or via `pip`:
+
 ```bash
 pip install prompt-scribe
 ```
